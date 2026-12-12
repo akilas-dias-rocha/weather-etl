@@ -1,178 +1,167 @@
-# Weather ETL Pipeline
+# Weather ELT Pipeline
 
-An Apache Airflow ETL pipeline that extracts weather forecast data from the [WeatherAPI](https://www.weatherapi.com/), transforms it into a structured format, and loads it into a PostgreSQL database.
+An end-to-end ELT pipeline: [WeatherAPI](https://www.weatherapi.com/) history extract with Apache Airflow (Astronomer Astro Runtime) → raw landing zone → dbt Medallion models on DuckDB → parquet export → static browser dashboard (duckdb-wasm + Chart.js).
 
-![Pipeline Diagram](assets/pipeline-diagram.png)
+## Architecture
 
-## Project Structure
+```
+WeatherAPI history.json
+   │
+   ▼
+dags/weather_etl.py  (Airflow 2.10.5 / astro-runtime 12.11.0)
+   │
+   ▼
+data/raw/dt=YYYY-MM-DD/<city_slug>.json        ← raw landing zone (idempotent)
+   │
+   ▼
+include/dbt  (dbt-duckdb → data/warehouse/weather.duckdb)
+   ├─ bronze:  bronze_weather_history          ← read_json_auto over raw files
+   ├─ silver:  silver_weather_daily            ← dedup to one row per city/day
+   └─ gold:    dim_city (seed)
+               fct_weather_daily               ← fact + surrogate weather_key
+               mart_city_summary               ← per-city aggregates
+   │
+   ▼
+dashboard/data/*.parquet                       ← export_gold task
+   │
+   ▼
+dashboard/  (duckdb-wasm + Chart.js, no build step)
+```
+
+## Cities & schedule
+
+- **Petrolina/PE** and **Juazeiro/BA** (city queries include the state — bare `"Juazeiro"` resolves to Juazeiro do Norte/CE).
+- Daily at 06:00 (`0 6 * * *`), `catchup=False`, `start_date=2026-01-01`.
+- Each run extracts `[logical_date − 3 … logical_date − 1]`. The WeatherAPI free plan only serves history up to ~8 days back; dates outside the window are skipped with a log line.
+
+## Project structure
 
 ```
 weather-etl/
-├── .astro/                              # Astronomer CLI configuration
-├── assets/
-│   └── pipeline-diagram.png             # Pipeline architecture diagram
 ├── dags/
-│   ├── etl.py                           # Main DAG definition
-│   └── sql/
-│       └── weather_table_ddl.sql        # Table DDL
-├── include/                             # Additional files
-├── plugins/                             # Custom Airflow plugins
-├── tests/                               # Unit tests
-├── .env                                 # Environment variables (API key)
-├── .gitignore
-├── airflow_settings.yaml                # Airflow local settings
-├── Dockerfile                           # Docker image definition
-├── packages.txt                         # System-level dependencies
-└── requirements.txt                     # Python dependencies
+│   └── weather_etl.py               # the single DAG (extract → dbt → export)
+├── include/
+│   ├── weather_client.py            # HTTP client + raw file writer
+│   └── dbt/                         # dbt project (Medallion)
+│       ├── dbt_project.yml
+│       ├── profiles.yml             # duckdb target (DUCKDB_PATH or default)
+│       ├── models/{bronze,silver,gold}/
+│       ├── seeds/dim_city.csv
+│       └── tests/assert_fct_sane_values.sql
+├── dashboard/                       # static dashboard (index.html, app.mjs, style.css)
+│   └── data/                        # *.parquet written by export_gold (gitignored)
+├── data/                            # local runtime state (gitignored, .gitkeep tracked)
+│   ├── raw/dt=YYYY-MM-DD/*.json
+│   └── warehouse/weather.duckdb
+├── docker-compose.override.yml      # mounts ./data and ./dashboard into scheduler
+├── Dockerfile                       # astro-runtime 12.11.0 + PYTHONPATH=include
+├── airflow_settings.yaml            # gitignored: api_key Variable (Astro local only)
+└── requirements.txt                 # requests, dbt-duckdb, duckdb, ruff
 ```
 
-## DAG in Airflow UI
-
-![Airflow DAG](assets/dag_airflow.png)
-
-## Workflow
-
-The DAG follows this task execution order:
+## DAG tasks
 
 ```
-extract_weather_data >> transform_weather_data >> create_weather_table >> load_weather_data
+extract_history_data >> dbt_seed >> dbt_run >> dbt_test >> export_gold
 ```
 
-### 1. Extract Weather Data
+| Task | What it does |
+|------|--------------|
+| `extract_history_data` | Calls `history.json` for 3 days × 2 cities, writes `data/raw/dt=…/<slug>.json` with lineage keys. Fails only if nothing was written. |
+| `dbt_seed` | Loads `dim_city` into the `gold` schema. |
+| `dbt_run` | `dbt run` — builds bronze → silver → gold tables in DuckDB. |
+| `dbt_test` | `dbt test` — 17 tests (not_null / unique / accepted_values / relationships + one singular sanity test). |
+| `export_gold` | `COPY`s every `gold` table to `dashboard/data/*.parquet`. |
 
-Makes an HTTP GET request to the WeatherAPI forecast endpoint for Recife, Brazil. The task fetches a 1-day forecast including location details, current conditions, and daily forecasts.
+## dbt models & tests
 
-### 2. Transform Weather Data
+| Layer | Model | Notes |
+|-------|-------|-------|
+| bronze | `bronze_weather_history` | One row per city × forecast date from the raw JSON. |
+| silver | `silver_weather_daily` | `row_number()` dedup on `(city_slug, weather_date)`; accepted values for `city_slug`. |
+| gold | `dim_city` (seed) | Conformed city list (slug, name, state, country). |
+| gold | `fct_weather_daily` | Fact joined to `dim_city`; unique `weather_key`; `relationships` test → `dim_city`. |
+| gold | `mart_city_summary` | Per-city aggregates (days, avg/max/min temp, total precip). |
+| test | `assert_fct_sane_values` | Singular: `chance_of_rain` in 0–100, `mintemp ≤ avgtemp ≤ maxtemp`, precip ≥ 0. |
 
-Parses the JSON response from the API and extracts 12 key fields into a structured format. The following fields are extracted:
+Run locally: `cd include/dbt && ../../venv/bin/dbt build` (needs backfill data in `data/raw/`).
 
-| Field | Description |
-|-------|-------------|
-| `name` | Location name |
-| `region` | Region or state |
-| `country` | Country |
-| `tz_id` | Timezone identifier |
-| `localtime` | Local date and time |
-| `date` | Forecast date |
-| `last_updated` | Last update timestamp |
-| `condition` | Weather condition text |
-| `maxtemp_c` | Maximum temperature (°C) |
-| `mintemp_c` | Minimum temperature (°C) |
-| `avgtemp_c` | Average temperature (°C) |
-| `chance_of_rain` | Daily chance of rain (%) |
+## Dashboard
 
-### 3. Create Weather Table
+Static page, no build step. CDN dependencies: `@duckdb/duckdb-wasm@1.32.0` and `chart.js@4.6.3` (unpkg), `apache-arrow@17.0.0` (esm.sh import map).
 
-Executes the DDL statement to create the `weather_data` table if it does not already exist.
+- Summary cards per city, daily temperature line chart, daily precipitation bar chart, last-observations table.
+- Serve over HTTP (never `file://`):
 
-### 4. Load Weather Data
+  ```bash
+  python3 -m http.server 8000 --directory dashboard
+  ```
 
-Inserts the transformed data into the PostgreSQL `weather_data` table using Airflow's `PostgresHook`. If a record with the same `(name, date)` already exists, the existing row is updated instead of inserting a duplicate.
+  Then open http://localhost:8000. Requires `dashboard/data/*.parquet` (produced by the DAG's `export_gold` task).
 
-## API Description
+## Prerequisites
 
-This project uses the [WeatherAPI](https://www.weatherapi.com/) free tier. The WeatherAPI provides:
+- [Docker](https://www.docker.com/)
+- [Astronomer CLI](https://www.astronomer.io/docs/astro/cli/install-cli)
+- A free API key from [WeatherAPI](https://www.weatherapi.com/)
 
-- Real-time weather data
-- Weather forecasts up to 14 days
-- Historical weather data
-- Astronomy data (sunrise, sunset, moonrise, moonset)
-- Time zone information
+## Setup
 
-**Endpoint used:** `forecast.json` - Returns a forecast for the specified location and number of days.
+1. Clone the repository and put your API key in `airflow_settings.yaml` (gitignored — Astro loads it into local Airflow as the `api_key` Variable):
 
-**Parameters used:**
-- `q`: Location query (Recife, Brazil)
-- `days`: Number of forecast days (1)
-- `alerts`, `aqi`, `pollen`, `tides`: Disabled for this use case
+   ```yaml
+   airflow:
+     variables:
+       - variable_name: api_key
+         variable_value: YOUR_WEATHERAPI_KEY
+   ```
 
-## Database Schema
+   > A `.env` file with `api_key=…` is only used by ad-hoc host scripts; the DAG reads the Airflow Variable.
 
-The `weather_data` table is created automatically by the `create_weather_table` task using the DDL in `dags/sql/weather_table_ddl.sql`.
+2. Start the environment:
 
-## Output
+   ```bash
+   astro dev start
+   ```
 
-Data is loaded into the `weather_data` table in the PostgreSQL database (`postgres_default` connection). Each DAG run inserts a new row with the forecast data for Recife.
+3. Open http://localhost:8080 (admin/admin) and trigger the `weather_etl` DAG manually (schedule is daily at 06:00; `catchup=False` so no backfill runs).
+
+4. Serve the dashboard:
+
+   ```bash
+   python3 -m http.server 8000 --directory dashboard
+   ```
 
 ## Idempotency
 
-The DAG is designed to be **idempotent**: running the same DAG multiple times for the same date **does not generate duplicate data**.
+Re-running for the same date is safe at every layer:
 
-This is guaranteed by two layers:
+1. **Extract** overwrites `data/raw/dt=…/<slug>.json` (same path per date/city).
+2. **dbt** rebuilds full-refresh tables from whatever is in the landing zone.
+3. **Export** overwrites the parquet files.
 
-1. **`UNIQUE (name, "date")` constraint** on the `weather_data` table — prevents two rows with the same city and date combination from existing in the table.
-2. **`ON CONFLICT DO UPDATE`** in `PostgresHook.insert_rows()` — when a row with the same `(name, date)` already exists, the other fields are updated instead of inserting a duplicate.
+## Error handling
 
-> **Example:** If the DAG runs twice on the same day for the same city, only one row will be kept in the table with the most recent data from the API.
-
-## DAG Schedule
-
-The DAG runs **daily at 6:00 AM** (cron: `0 6 * * *`).
-
-## Error Handling
-
-Each task includes try-except blocks to handle:
-
-- **Extract**: HTTP errors, connection failures, timeouts
-- **Transform**: Missing or malformed data
-- **Create Table**: SQL execution errors
-- **Load**: Database connection errors, constraint violations
+- History outside the free-plan window → HTTP 400 → logged and skipped (other dates still process).
+- Network/HTTP failures on other statuses → `raise_for_status()` → task retries (3 attempts, 10s delay).
+- The DAG fails if the landing zone ends up empty, if dbt fails, or if no `gold` tables exist at export time.
 
 ## Dependencies
 
 | Package | Version |
 |---------|---------|
 | requests | 2.34.2 |
-| psycopg2-binary | 2.9.10 |
+| dbt-duckdb | 1.11.1 |
+| duckdb | 1.5.5 |
 | ruff | >=0.15.14 |
 
-## Airflow Connection
+## Development commands
 
-The DAG uses a PostgreSQL connection with ID `postgres_default`. Configure it in `airflow_settings.yaml`:
-
-```yaml
-airflow:
-  connections:
-    - conn_id: postgres_default
-      conn_type: postgres
-      conn_host: postgres
-      conn_schema: postgres
-      conn_login: postgres
-      conn_password: postgres
-      conn_port: 5432
+```bash
+astro dev start | stop | kill     # local Airflow environment
+astro dev parse                   # fast DAG import check
+astro dev pytest                  # tests inside the container
+venv/bin/ruff check .             # lint
+cd include/dbt && ../../venv/bin/dbt build   # dbt seed+run+test on host
+python3 -m http.server 8000 --directory dashboard  # dashboard
 ```
-
-> The `postgres` host refers to the PostgreSQL container included by default in the Astro Runtime.
-
-## Prerequisites
-
-- [Docker](https://www.docker.com/) installed
-- [Astronomer CLI](https://www.astronomer.io/docs/astro/cli/install-cli) installed
-- A free API key from [WeatherAPI](https://www.weatherapi.com/)
-
-## Installation & Setup
-
-1. **Clone the repository:**
-
-   ```bash
-   git clone <repository-url>
-   cd weather-etl
-   ```
-
-2. **Set up the API key:**
-
-   Create a `.env` file in the project root:
-
-   ```
-   api_key=YOUR_WEATHERAPI_KEY
-   ```
-
-3. **Start the Airflow environment:**
-
-   ```bash
-   astro dev start
-   ```
-
-4. **Access the Airflow UI:**
-
-   Open [http://localhost:8080](http://localhost:8080) in your browser (credentials: `admin` / `admin`).
