@@ -1,0 +1,27 @@
+name: weather_elt
+version: 1.0.0
+config-version: 2
+profile: weather_elt
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  weather_elt:
+    +materialized: table
+    bronze:
+      +schema: bronze
+    silver:
+      +schema: silver
+    gold:
+      +schema: gold
+
+seeds:
+  weather_elt:
+    +schema: gold

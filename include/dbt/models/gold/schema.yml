@@ -1,0 +1,34 @@
+version: 2
+
+models:
+  - name: fct_weather_daily
+    description: Daily weather fact joined with the conformed city dimension.
+    columns:
+      - name: weather_key
+        data_tests:
+          - unique
+          - not_null
+      - name: city_slug
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_city')
+                field: city_slug
+      - name: weather_date
+        data_tests:
+          - not_null
+      - name: avgtemp_c
+        data_tests:
+          - not_null
+
+  - name: mart_city_summary
+    description: Per-city aggregates over the full observed history, for the dashboard.
+    columns:
+      - name: city_slug
+        data_tests:
+          - unique
+          - not_null
+      - name: days_observed
+        data_tests:
+          - not_null

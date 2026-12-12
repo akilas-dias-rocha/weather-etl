@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Weather ELT — Petrolina &amp; Juazeiro</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.umd.js"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "apache-arrow": "https://cdn.jsdelivr.net/npm/apache-arrow@17.0.0/+esm"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>Weather ELT <span class="sub">Petrolina/PE · Juazeiro/BA</span></h1>
+    <span id="status" class="status" data-state="loading">Carregando…</span>
+  </header>
+
+  <main>
+    <section id="cards" class="cards" aria-label="Resumo por cidade"></section>
+
+    <section class="charts">
+      <article class="panel">
+        <h2>Temperatura diária (°C)</h2>
+        <canvas id="temp-chart"></canvas>
+      </article>
+      <article class="panel">
+        <h2>Precipitação diária (mm)</h2>
+        <canvas id="precip-chart"></canvas>
+      </article>
+    </section>
+
+    <section class="panel">
+      <h2>Últimas observações</h2>
+      <div class="table-wrap">
+        <table id="obs-table">
+          <thead>
+            <tr>
+              <th>Data</th><th>Cidade</th><th>Máx</th><th>Mín</th>
+              <th>Média</th><th>Chuva (mm)</th><th>Condição</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    Fonte: WeatherAPI (histórico) · Warehouse: DuckDB (parquet) · Query engine: duckdb-wasm
+  </footer>
+
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+version: "3.8"
+
+services:
+  scheduler:
+    volumes:
+      - ./data:/usr/local/airflow/data
+      - ./dashboard:/usr/local/airflow/dashboard

@@ -6,3 +6,8 @@ logs/
 .venv
 airflow.db
 airflow.cfg
+data/
+dashboard/data/
+include/dbt/target/
+include/dbt/logs/
+include/dbt/.user.yml

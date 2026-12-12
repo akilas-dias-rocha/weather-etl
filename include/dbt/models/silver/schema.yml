@@ -1,0 +1,18 @@
+version: 2
+
+models:
+  - name: silver_weather_daily
+    description: Cleaned daily weather, deduplicated to one row per city and date.
+    columns:
+      - name: city_slug
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['petrolina_pe', 'juazeiro_ba']
+      - name: weather_date
+        data_tests:
+          - not_null
+      - name: extracted_at
+        data_tests:
+          - not_null

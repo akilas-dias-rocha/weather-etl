@@ -11,3 +11,14 @@ airflow-webserver.pid
 webserver_config.py
 airflow.cfg
 airflow.db
+data/*
+!data/.gitkeep
+!data/warehouse/
+data/warehouse/*
+!data/warehouse/.gitkeep
+dashboard/data/*
+!dashboard/data/.gitkeep
+include/dbt/target/
+include/dbt/dbt_packages/
+include/dbt/logs/
+include/dbt/.user.yml

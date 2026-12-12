@@ -1,0 +1,15 @@
+version: 2
+
+models:
+  - name: bronze_weather_history
+    description: Raw WeatherAPI history responses, one row per city and forecast date.
+    columns:
+      - name: city_slug
+        data_tests:
+          - not_null
+      - name: weather_date
+        data_tests:
+          - not_null
+      - name: extracted_at
+        data_tests:
+          - not_null
