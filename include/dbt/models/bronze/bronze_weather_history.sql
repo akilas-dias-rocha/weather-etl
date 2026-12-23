@@ -1,3 +1,9 @@
+{{ config(
+    materialized = 'incremental',
+    incremental_strategy = 'merge',
+    unique_key = ['city_slug', 'weather_date']
+) }}
+
 with raw as (
 
     select *
@@ -5,6 +11,12 @@ with raw as (
         '../../data/raw/dt=*/*.json',
         union_by_name = true
     )
+    {% if is_incremental() %}
+    where _dt::date >= (
+        select coalesce(max(extract_dt), date '1900-01-01') - interval '8 days'
+        from {{ this }}
+    )
+    {% endif %}
 
 )
 

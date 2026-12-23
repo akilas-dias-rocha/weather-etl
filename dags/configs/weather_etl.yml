@@ -1,0 +1,42 @@
+weather_etl:
+  description: "ELT DAG: WeatherAPI history -> raw landing zone -> dbt (DuckDB) -> dashboard export."
+  schedule: "0 6 * * *"
+  start_date: 2026-01-01
+  catchup: false
+  tags:
+    - weather
+    - elt
+  default_args:
+    owner: "Astro"
+    retries: 2
+  tasks:
+    - task_id: extract_history_data
+      operator: airflow.operators.python.PythonOperator
+      python_callable: tasks.extract.extract_history_data
+      retries: 3
+      retry_delay:
+        __type__: datetime.timedelta
+        seconds: 10
+    - task_id: dbt_seed
+      operator: airflow.operators.bash.BashOperator
+      bash_command: "dbt seed --project-dir . --profiles-dir ."
+      cwd: /usr/local/airflow/include/dbt
+      dependencies:
+        - extract_history_data
+    - task_id: dbt_run
+      operator: airflow.operators.bash.BashOperator
+      bash_command: "dbt run --project-dir . --profiles-dir ."
+      cwd: /usr/local/airflow/include/dbt
+      dependencies:
+        - dbt_seed
+    - task_id: dbt_test
+      operator: airflow.operators.bash.BashOperator
+      bash_command: "dbt test --project-dir . --profiles-dir ."
+      cwd: /usr/local/airflow/include/dbt
+      dependencies:
+        - dbt_run
+    - task_id: export_gold
+      operator: airflow.operators.python.PythonOperator
+      python_callable: tasks.export.export_gold
+      dependencies:
+        - dbt_test

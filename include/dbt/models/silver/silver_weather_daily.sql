@@ -1,3 +1,9 @@
+{{ config(
+    materialized = 'incremental',
+    incremental_strategy = 'merge',
+    unique_key = ['city_slug', 'weather_date']
+) }}
+
 with ranked as (
 
     select
@@ -7,6 +13,9 @@ with ranked as (
             order by extracted_at desc, extract_dt desc
         ) as rn
     from {{ ref('bronze_weather_history') }}
+    {% if is_incremental() %}
+    where weather_date >= (select max(weather_date) - interval '8 days' from {{ this }})
+    {% endif %}
 
 )
 

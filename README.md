@@ -8,7 +8,8 @@ An end-to-end ELT pipeline: [WeatherAPI](https://www.weatherapi.com/) history ex
 WeatherAPI history.json
    │
    ▼
-dags/weather_etl.py  (Airflow 2.10.5 / astro-runtime 12.11.0)
+dags/weather_etl_factory.py  (Airflow 2.10.5 / astro-runtime 12.11.0)
+   + dags/configs/weather_etl.yml  (Dag Factory YAML)
    │
    ▼
 data/raw/dt=YYYY-MM-DD/<city_slug>.json        ← raw landing zone (idempotent)
@@ -32,16 +33,21 @@ dashboard/  (duckdb-wasm + Chart.js, no build step)
 
 - **Petrolina/PE** and **Juazeiro/BA** (city queries include the state — bare `"Juazeiro"` resolves to Juazeiro do Norte/CE).
 - Daily at 06:00 (`0 6 * * *`), `catchup=False`, `start_date=2026-01-01`.
-- Each run extracts `[logical_date − 3 … logical_date − 1]`. The WeatherAPI free plan only serves history up to ~8 days back; dates outside the window are skipped with a log line.
+- Each run extracts only `[logical_date − 1]` (the previous day) for both cities. Dates the API rejects (HTTP 400) are skipped with a log line.
 
 ## Project structure
 
 ```
 weather-etl/
 ├── dags/
-│   └── weather_etl.py               # the single DAG (extract → dbt → export)
+│   ├── weather_etl_factory.py        # Dag Factory loader (parses configs/*.yml)
+│   └── configs/
+│       └── weather_etl.yml           # the single DAG config (extract → dbt → export)
 ├── include/
 │   ├── weather_client.py            # HTTP client + raw file writer
+│   ├── tasks/
+│   │   ├── extract.py               # extract_history_data callable
+│   │   └── export.py                # export_gold callable
 │   └── dbt/                         # dbt project (Medallion)
 │       ├── dbt_project.yml
 │       ├── profiles.yml             # duckdb target (DUCKDB_PATH or default)
@@ -56,7 +62,7 @@ weather-etl/
 ├── docker-compose.override.yml      # mounts ./data and ./dashboard into scheduler
 ├── Dockerfile                       # astro-runtime 12.11.0 + PYTHONPATH=include
 ├── airflow_settings.yaml            # gitignored: api_key Variable (Astro local only)
-└── requirements.txt                 # requests, dbt-duckdb, duckdb, ruff
+└── requirements.txt                 # requests, dbt-duckdb, duckdb, dag-factory, ruff
 ```
 
 ## DAG tasks
@@ -67,7 +73,7 @@ extract_history_data >> dbt_seed >> dbt_run >> dbt_test >> export_gold
 
 | Task | What it does |
 |------|--------------|
-| `extract_history_data` | Calls `history.json` for 3 days × 2 cities, writes `data/raw/dt=…/<slug>.json` with lineage keys. Fails only if nothing was written. |
+| `extract_history_data` | Calls `history.json` for the previous day × 2 cities, writes `data/raw/dt=…/<slug>.json` with lineage keys. Fails only if nothing was written. |
 | `dbt_seed` | Loads `dim_city` into the `gold` schema. |
 | `dbt_run` | `dbt run` — builds bronze → silver → gold tables in DuckDB. |
 | `dbt_test` | `dbt test` — 17 tests (not_null / unique / accepted_values / relationships + one singular sanity test). |
@@ -85,6 +91,16 @@ extract_history_data >> dbt_seed >> dbt_run >> dbt_test >> export_gold
 | test | `assert_fct_sane_values` | Singular: `chance_of_rain` in 0–100, `mintemp ≤ avgtemp ≤ maxtemp`, precip ≥ 0. |
 
 Run locally: `cd include/dbt && ../../venv/bin/dbt build` (needs backfill data in `data/raw/`).
+
+## Incremental loads
+
+`bronze_weather_history`, `silver_weather_daily` and `fct_weather_daily` are dbt **incremental** models (`merge` strategy on their natural keys):
+
+- The first run builds full history; later runs only reprocess a trailing **8-day window** (`max(date) − interval '8 days'`) — the horizon the WeatherAPI free plan can serve.
+- Re-extracted days are replaced by `unique_key` (`city_slug, weather_date` / `weather_key`), never duplicated, so same-day re-runs stay idempotent.
+- `mart_city_summary` stays a full-refresh `table` on purpose: aggregates over the whole history can't be computed incrementally, and the result is ~2 rows.
+- The landing zone (`data/raw/dt=*/`) accumulates partitions forever; bronze still reads every file in the glob each run (the filter is row-level — partition pruning would be a future optimization).
+- Full rebuild is manual and never done by the DAG: `cd include/dbt && ../../venv/bin/dbt build --full-refresh`.
 
 ## Dashboard
 
@@ -137,12 +153,12 @@ Static page, no build step. CDN dependencies: `@duckdb/duckdb-wasm@1.32.0` and `
 Re-running for the same date is safe at every layer:
 
 1. **Extract** overwrites `data/raw/dt=…/<slug>.json` (same path per date/city).
-2. **dbt** rebuilds full-refresh tables from whatever is in the landing zone.
+2. **dbt** merges the trailing 8-day window into bronze/silver/fct (unique keys replace re-extracted rows, never duplicate them); `mart_city_summary` rebuilds fully from them.
 3. **Export** overwrites the parquet files.
 
 ## Error handling
 
-- History outside the free-plan window → HTTP 400 → logged and skipped (other dates still process).
+- History the API rejects (HTTP 400, e.g. outside the free-plan window) → logged and skipped (the other city still processes).
 - Network/HTTP failures on other statuses → `raise_for_status()` → task retries (3 attempts, 10s delay).
 - The DAG fails if the landing zone ends up empty, if dbt fails, or if no `gold` tables exist at export time.
 
@@ -153,6 +169,7 @@ Re-running for the same date is safe at every layer:
 | requests | 2.34.2 |
 | dbt-duckdb | 1.11.1 |
 | duckdb | 1.5.5 |
+| dag-factory | 1.1.0 |
 | ruff | >=0.15.14 |
 
 ## Development commands

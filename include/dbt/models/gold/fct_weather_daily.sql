@@ -1,3 +1,9 @@
+{{ config(
+    materialized = 'incremental',
+    incremental_strategy = 'merge',
+    unique_key = 'weather_key'
+) }}
+
 select
     d.city_slug,
     d.city_name,
@@ -17,3 +23,6 @@ select
     w.extracted_at
 from {{ ref('silver_weather_daily') }} w
 join {{ ref('dim_city') }} d on d.city_slug = w.city_slug
+{% if is_incremental() %}
+where w.weather_date >= (select max(weather_date) - interval '8 days' from {{ this }})
+{% endif %}

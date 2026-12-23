@@ -1,3 +1,5 @@
+-- Full refresh by design: aggregates (avg/sum/count) over the whole history
+-- cannot be computed incrementally, and the result is ~2 rows.
 select
     city_slug,
     city_name,
